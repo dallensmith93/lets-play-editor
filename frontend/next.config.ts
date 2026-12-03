@@ -11,4 +11,8 @@ const config: NextConfig = {
   },
   experimental: { proxyTimeout: 600000 },
 };
+if (process.env.NETLIFY === "true") {
+  config.output = "export";
+  delete config.rewrites;
+}
 export default config;
