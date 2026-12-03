@@ -32,6 +32,7 @@ import {
   X,
 } from "lucide-react";
 import Canvas from "../components/Canvas";
+import { HostedImport, LocalImport } from "../components/RecordingImport";
 import CaptionEditor from "../components/CaptionEditor";
 import {
   api,
@@ -74,6 +75,14 @@ const uuid = () => crypto.randomUUID().replaceAll("-", "");
 const clone = <T,>(a: T): T => structuredClone(a);
 
 export default function Home() {
+  return process.env.NEXT_PUBLIC_HOSTED_STUDIO === "true" ? (
+    <HostedImport />
+  ) : (
+    <LocalEditor />
+  );
+}
+
+function LocalEditor() {
   const [workspace, setWorkspace] = useState<"shorts" | "episode" | "library">(
     "shorts",
   );
@@ -653,6 +662,11 @@ export default function Home() {
             <Upload size={16} /> Import footage
           </button>
         </div>
+        <LocalImport
+          onImport={(recording) =>
+            run("Importing footage", () => upload(recording))
+          }
+        />
         <input
           ref={file}
           type="file"
