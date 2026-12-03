@@ -8,7 +8,8 @@ const setup =
   "https://github.com/dallensmith93/lets-play-editor#start-on-windows";
 
 export function HostedImport() {
-  const [recording, setRecording] = useState<File | null>(null);
+  const [recordings, setRecordings] = useState<File[]>([]);
+  const recording = recordings[0];
   const [preview, setPreview] = useState("");
   const [message, setMessage] = useState("");
   const child = useRef<Window | null>(null);
@@ -22,7 +23,7 @@ export function HostedImport() {
       if (event.origin !== local || event.source !== child.current) return;
       if (event.data === "studio-ready") {
         child.current?.postMessage(
-          { type: "studio-recording", recording },
+          { type: "studio-recording", recording, recordings },
           local,
         );
       } else if (event.data === "studio-received") {
@@ -38,7 +39,7 @@ export function HostedImport() {
       clearTimeout(timeout.current);
       window.removeEventListener("message", receive);
     };
-  }, [recording]);
+  }, [recording, recordings]);
 
   function openEditor() {
     clearTimeout(timeout.current);
@@ -60,19 +61,20 @@ export function HostedImport() {
     <main style={{ maxWidth: 760, margin: "8vh auto", padding: "0 24px" }}>
       <h1>Let’s Play Editor</h1>
       <p>
-        Select a recording to preview it here. The editor on your computer
-        handles editing and MP4 export.
+        Select one or more recordings to edit together. The editor on your
+        computer handles editing and MP4 export.
       </p>
       <label className="button primary" style={{ cursor: "pointer" }}>
         Import footage
         <input
           aria-label="Import footage"
           type="file"
+          multiple
           accept=".mp4,.mov,.mkv"
           onChange={(event) => {
-            const selected = event.target.files?.[0];
-            if (selected) {
-              setRecording(selected);
+            const selected = Array.from(event.target.files || []);
+            if (selected.length) {
+              setRecordings(selected);
               setMessage("");
             }
           }}
@@ -81,6 +83,7 @@ export function HostedImport() {
       {recording && (
         <section>
           <h2>{recording.name}</h2>
+          <RecordingOrder files={recordings} change={setRecordings} />
           <video
             key={preview}
             src={preview || undefined}
@@ -114,9 +117,9 @@ export function HostedImport() {
 export function LocalImport({
   onImport,
 }: {
-  onImport: (file: File) => Promise<unknown>;
+  onImport: (files: File[]) => Promise<unknown>;
 }) {
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
   useEffect(() => {
     const parentWindow = window.opener;
     if (
@@ -132,7 +135,14 @@ export function LocalImport({
         !(event.data.recording instanceof File)
       )
         return;
-      setFile(event.data.recording);
+      const list = event.data.recordings ?? [event.data.recording];
+      if (
+        !Array.isArray(list) ||
+        !list.length ||
+        !list.every((f) => f instanceof File)
+      )
+        return;
+      setFiles(list);
       parentWindow.postMessage("studio-received", hosted);
     }
     window.addEventListener("message", receive);
@@ -140,19 +150,55 @@ export function LocalImport({
     return () => window.removeEventListener("message", receive);
   }, []);
   return (
-    file && (
+    files.length > 0 && (
       <div className="alert notice">
-        <span>{file.name}</span>
+        <span>{files.map((f) => f.name).join(" ? ")}</span>
         <button
           className="button primary"
           onClick={() => {
-            setFile(null);
-            void onImport(file);
+            setFiles([]);
+            void onImport(files);
           }}
         >
           Import recording
         </button>
       </div>
     )
+  );
+}
+
+export function RecordingOrder({
+  files,
+  change,
+}: {
+  files: File[];
+  change: (files: File[]) => void;
+}) {
+  if (files.length < 2) return null;
+  function move(index: number, delta: number) {
+    const next = [...files];
+    [next[index], next[index + delta]] = [next[index + delta], next[index]];
+    change(next);
+  }
+  return (
+    <section>
+      <h3>Playback order</h3>
+      <ol>
+        {files.map((file, index) => (
+          <li key={index}>
+            {file.name}{" "}
+            <button disabled={index === 0} onClick={() => move(index, -1)}>
+              Move up
+            </button>{" "}
+            <button
+              disabled={index === files.length - 1}
+              onClick={() => move(index, 1)}
+            >
+              Move down
+            </button>
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }

@@ -1,14 +1,54 @@
 import json
 import threading
 import time
+import tempfile
 from pathlib import Path
 from . import store, analysis
 from .models import Project, Short, Interval, kept_intervals, short_intervals, Segment
 from .media import Cancelled, check_cancel, probe, render, run_ffmpeg, write_captions
 
 
+def combine_recordings(job):
+    sources = [store.get('media', key) for key in job['payload']['media_ids']]
+    first = sources[0]['metadata']
+    width, height = (max(2, first[key] // 2 * 2) for key in ('width', 'height'))
+    rate = first['fps'] if first['fps'] not in ('0/0', '0/1') else '30'
+    tracks = max(1, *(len(s['metadata']['audio_tracks']) for s in sources))
+    total = sum(s['metadata']['duration'] for s in sources)
+    target = store.ROOT / 'media' / (job['id'] + '.mp4')
+    elapsed = 0
+    with tempfile.TemporaryDirectory(dir=store.ROOT/'cache') as attempt:
+        directory = Path(attempt)
+        parts = []
+        for index, source in enumerate(sources):
+            meta = source['metadata']
+            duration = meta['duration']
+            count = len(meta['audio_tracks'])
+            args = ['-i', store.ROOT/'media'/source['file']]
+            if count < tracks:
+                args += ['-f','lavfi','-i','anullsrc=r=48000:cl=stereo']
+            args += ['-map','0:v:0']
+            for track in range(tracks):
+                args += ['-map', f'0:a:{track}' if track < count else '1:a:0']
+            name = f'part-{index}.mp4'
+            args += ['-vf',f'scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={rate}',
+                     '-af','apad','-t',duration,'-c:v','libx264','-preset','veryfast','-pix_fmt','yuv420p','-c:a','aac','-ar','48000','-ac','2',directory/name]
+            store.update_job(job['id'],message=f'Preparing recording {index+1} of {len(sources)}')
+            run_ffmpeg(args,job['id'],duration,.95*elapsed/total,.95*duration/total)
+            elapsed += duration
+            parts.append(f"file '{name}'")
+        (directory/'list.txt').write_text('\n'.join(parts),encoding='ascii')
+        run_ffmpeg(['-f','concat','-safe','1','-i','list.txt','-map','0','-c','copy','-movflags','+faststart','sequence.mp4'],job['id'],total,.95,.05,cwd=directory)
+        metadata = probe(directory/'sequence.mp4')
+        (directory/'sequence.mp4').replace(target)
+    store.put('media',{'id':job['id'],'file':target.name,'name':job['payload']['name'],'status':'ready','metadata':metadata,'sources':job['payload']['media_ids'],'created':time.time()})
+    return {'media_id':job['id']}
+
+
 def process(job):
     id, kind, payload = job['id'], job['kind'], job['payload']
+    if kind == 'combine':
+        return combine_recordings(job)
     if kind == 'ingest':
         media = store.get('media',payload['media_id'])
         path = store.ROOT/'media'/media['file']

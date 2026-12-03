@@ -120,6 +120,19 @@ async def upload_complete(id: str):
         return job
 
 
+class RecordingSequence(Model):
+    media_ids: list[str] = Field(min_length=2)
+    name: str = Field(min_length=1,max_length=200)
+
+
+@app.post('/api/sequences')
+def sequence(body: RecordingSequence):
+    for key in body.media_ids:
+        if store.get('media',key)['status'] != 'ready':
+            raise HTTPException(409,'Finish importing each recording first')
+    return store.enqueue('combine','',body.model_dump())
+
+
 class NewProject(Model):
     media_id: str
     name: str = Field(min_length=1,max_length=200)

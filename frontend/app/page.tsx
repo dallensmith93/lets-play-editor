@@ -32,7 +32,11 @@ import {
   X,
 } from "lucide-react";
 import Canvas from "../components/Canvas";
-import { HostedImport, LocalImport } from "../components/RecordingImport";
+import {
+  HostedImport,
+  LocalImport,
+  RecordingOrder,
+} from "../components/RecordingImport";
 import CaptionEditor from "../components/CaptionEditor";
 import {
   api,
@@ -83,6 +87,7 @@ export default function Home() {
 }
 
 function LocalEditor() {
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [workspace, setWorkspace] = useState<"shorts" | "episode" | "library">(
     "shorts",
   );
@@ -401,7 +406,7 @@ function LocalEditor() {
     setNotice("Split into two editable Shorts");
   }
 
-  async function upload(selected: File) {
+  async function ingest(selected: File) {
     const key = `lpe-upload:${selected.name}:${selected.size}:${selected.lastModified}`;
     let id = localStorage.getItem(key),
       state: { id: string; offset: number; status: string; job_id?: string };
@@ -432,14 +437,33 @@ function LocalEditor() {
     }
     const job = await api<Job>(`/uploads/${id}/complete`, {});
     setJobs((js) => [job, ...js]);
+    await waitForJob(job);
+    localStorage.removeItem(key);
+    return id;
+  }
+  async function waitForJob(job: Job) {
     let result = job;
     while (!["complete", "failed", "cancelled"].includes(result.status)) {
       await new Promise((r) => setTimeout(r, 700));
       result = await api(`/jobs/${job.id}`);
     }
     if (result.status !== "complete") throw new Error(result.message);
+    return result;
+  }
+  async function upload(files: File[]) {
+    const ids: string[] = [];
+    for (const file of files) ids.push(await ingest(file));
+    let id = ids[0];
+    let name = files[0].name.replace(/\.[^.]+$/, "");
+    if (ids.length > 1) {
+      name = name.slice(0, 150) + " + " + (ids.length - 1) + " more";
+      const job = await api<Job>("/sequences", { media_ids: ids, name });
+      setUploads(null);
+      setBusy("Combining recordings");
+      await waitForJob(job);
+      id = job.id;
+    }
     await refreshLibrary();
-    localStorage.removeItem(key);
     if (uploadRole === "facecam") {
       attachedFace.current = id;
       change({ facecam_id: id, facecam_offset: 0 });
@@ -448,7 +472,7 @@ function LocalEditor() {
       await save();
       const p = await api<Project>("/projects", {
         media_id: id,
-        name: selected.name.replace(/\.[^.]+$/, ""),
+        name,
       });
       await load(p.id);
       setWorkspace("shorts");
@@ -662,19 +686,38 @@ function LocalEditor() {
             <Upload size={16} /> Import footage
           </button>
         </div>
+        {pendingFiles.length > 0 && (
+          <div className="card" style={{ padding: 16 }}>
+            <RecordingOrder files={pendingFiles} change={setPendingFiles} />
+            <button
+              className="button primary"
+              onClick={() => {
+                const files = pendingFiles;
+                setPendingFiles([]);
+                run("Importing recordings", () => upload(files));
+              }}
+            >
+              Combine recordings
+            </button>
+            <button onClick={() => setPendingFiles([])}>Cancel</button>
+          </div>
+        )}
         <LocalImport
           onImport={(recording) =>
             run("Importing footage", () => upload(recording))
           }
         />
         <input
+          multiple={uploadRole === "source"}
           ref={file}
           type="file"
           accept=".mp4,.mov,.mkv"
           hidden
           onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) run("Uploading footage", () => upload(f));
+            const files = Array.from(e.target.files || []);
+            if (files.length > 1) setPendingFiles(files);
+            else if (files.length)
+              run("Uploading footage", () => upload(files));
             e.target.value = "";
           }}
         />
