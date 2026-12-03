@@ -1,0 +1,95 @@
+import json
+import threading
+import time
+from pathlib import Path
+from . import store, analysis
+from .models import Project, Short, Interval, kept_intervals, short_intervals, Segment
+from .media import Cancelled, check_cancel, probe, render, run_ffmpeg, write_captions
+
+
+def process(job):
+    id, kind, payload = job['id'], job['kind'], job['payload']
+    if kind == 'ingest':
+        media = store.get('media',payload['media_id'])
+        path = store.ROOT/'media'/media['file']
+        store.update_job(id,message='Inspecting source media')
+        media['metadata'] = probe(path)
+        media['status'] = 'ready'
+        store.put('media',media)
+        return {'media_id':media['id']}
+    project = Project.model_validate(payload['project'])
+    media = store.get('media',project.media_id)
+    duration = media['metadata']['duration']
+    if kind == 'proxy':
+        path = store.ROOT/'media'/f'{media["id"]}-proxy.mp4'
+        run_ffmpeg(['-i',store.ROOT/'media'/media['file'],'-map','0:v:0','-map','0:a:0?',
+                    '-vf','scale=960:-2','-c:v','libx264','-preset','veryfast','-crf','28','-c:a','aac','-movflags','+faststart',path], id,duration)
+        media['proxy'] = path.name
+        store.put('media',media)
+        return {'media_id':media['id']}
+    if kind == 'transcribe':
+        return analysis.transcribe(media,id,payload.get('audio_track',0))
+    if kind in ('shorts','episode'):
+        proposals = analysis.suggest(project,media,id,kind,payload)
+        # Result is reviewable and applied explicitly; concurrent edits are never overwritten.
+        return {'proposals':proposals,'base_revision':project.revision,'kind':kind}
+    if kind == 'framing':
+        short = Short.model_validate(payload['short'])
+        return {'framing':analysis.suggest_framing(short,media,id),'short_id':short.id,'base_revision':project.revision,'kind':kind}
+    if kind in ('preview','export'):
+        short = Short.model_validate(payload['short']) if payload.get('short') else None
+        intervals = short_intervals(short,duration) if short else kept_intervals(project.cuts,duration)
+        directory = store.ROOT/'exports'/id
+        output = directory/('preview.mp4' if kind=='preview' else 'video.mp4')
+        metadata = render(media,intervals,output,id,short,kind=='preview')
+        files = [output.name]
+        if short:
+            files += ['captions.srt']
+            notes = {'title':short.title,'description':short.description,'hook':short.hook}
+        else:
+            transcript = analysis.get_transcript(media['id'])
+            caption_short = Short(id='episode',start=0,end=duration,captions=[Segment.model_validate(s) for s in transcript['segments']])
+            write_captions(directory,caption_short,intervals)
+            files += ['captions.srt']
+            notes = {'title':project.name,'goal':project.settings.goal,
+                     'removed_sections':[c.model_dump() for c in project.cuts if c.removed and not c.locked],
+                     'chapters': [{'time':0,'title':project.settings.goal or project.name}]}
+        (directory/'edit-plan.json').write_text(json.dumps({'project':project.model_dump(),'short':short.model_dump() if short else None,
+                                                          'source_intervals':[i.model_dump() for i in intervals]},indent=2),encoding='utf-8')
+        (directory/'metadata.json').write_text(json.dumps(notes,indent=2),encoding='utf-8')
+        files += ['edit-plan.json','metadata.json']
+        check_cancel(id)
+        if kind=='export':
+            with store.db() as con:
+                con.execute('INSERT INTO exports VALUES (?,?,?,?,?,?,?)',
+                            (id,project.id,short.id if short else None,media['id'],json.dumps([i.model_dump() for i in intervals]),json.dumps(files),time.time()))
+        return {'export_id':id,'files':files,'metadata':metadata,'short_id':short.id if short else None}
+    raise ValueError('Unknown job type')
+
+
+def loop(stop):
+    while not stop.is_set():
+        with store.db() as con:
+            row = con.execute("SELECT id FROM jobs WHERE status='queued' ORDER BY created LIMIT 1").fetchone()
+            if row:
+                con.execute("UPDATE jobs SET status='running', message='Starting' WHERE id=? AND status='queued'",(row['id'],))
+        if not row:
+            stop.wait(.3)
+            continue
+        id = row['id']
+        try:
+            result = process(store.job(id))
+            check_cancel(id)
+            store.update_job(id,status='complete',progress=1,message='Complete',result=result)
+        except Cancelled:
+            store.update_job(id,status='cancelled',message='Cancelled; source and edits preserved')
+        except Exception as error:
+            if store.job(id)['status'] != 'cancelled':
+                store.update_job(id,status='failed',message=str(error)[:4000])
+
+
+def start():
+    stop = threading.Event()
+    thread = threading.Thread(target=loop,args=(stop,),daemon=True,name='media-worker')
+    thread.start()
+    return stop, thread

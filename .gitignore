@@ -1,0 +1,14 @@
+node_modules/
+.next/
+.venv/
+.vendor/
+data/
+.env
+__pycache__/
+.pytest_cache/
+*.log
+tools/ffmpeg/
+test-results/
+playwright-report/
+*.tsbuildinfo
+.test-runs/
