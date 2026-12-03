@@ -285,8 +285,18 @@ def batch_export(id: str):
 
 
 @app.get('/api/jobs')
-def jobs():
+def jobs(compact: bool=False):
     with store.db() as con:
+        if compact:
+            rows = con.execute("""
+                SELECT id, kind, project_id, status, progress, message, created,
+                       json_extract(payload, '$.short.title') AS title,
+                       CASE WHEN kind IN ('shorts','episode','framing','export','preview')
+                            THEN result END AS result
+                FROM jobs ORDER BY created DESC LIMIT 100
+            """).fetchall()
+            return [{**dict(row), 'payload': {'short': {'title': row['title']}},
+                     'result': json.loads(row['result']) if row['result'] else None} for row in rows]
         rows = con.execute('SELECT id FROM jobs ORDER BY created DESC LIMIT 100').fetchall()
     return [store.job(row['id']) for row in rows]
 

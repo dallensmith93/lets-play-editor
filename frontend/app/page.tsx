@@ -33,6 +33,7 @@ import {
 } from "lucide-react";
 import Canvas from "../components/Canvas";
 import {
+  type EpisodeCut,
   HostedImport,
   LocalImport,
   RecordingOrder,
@@ -89,7 +90,7 @@ export default function Home() {
 function LocalEditor() {
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [workspace, setWorkspace] = useState<"shorts" | "episode" | "library">(
-    "shorts",
+    "episode",
   );
   const [library, setLibrary] = useState<{
     media: Media[];
@@ -153,8 +154,12 @@ function LocalEditor() {
   const refreshLibrary = useCallback(async () => {
     setLibrary(await api("/library"));
   }, []);
+  const loadVersion = useRef(0);
   async function load(id: string) {
+    const version = ++loadVersion.current;
     const d = await api<Detail>(`/projects/${id}`);
+    if (version !== loadVersion.current) return;
+    requestedPreview.current = null;
     setDetail(d);
     setProject(d.project);
     setDirty(false);
@@ -194,17 +199,20 @@ function LocalEditor() {
   }, []);
   useEffect(() => {
     let gone = false;
+    let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
-        const j = await api<Job[]>("/jobs");
+        const j = await api<Job[]>("/jobs?compact=true");
         if (!gone) setJobs(j);
-      } catch {}
+      } catch {
+      } finally {
+        if (!gone) timer = setTimeout(poll, document.hidden ? 10000 : 1500);
+      }
     };
     poll();
-    const timer = setInterval(poll, 1500);
     return () => {
       gone = true;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
   }, []);
   const seen = useRef(new Set<string>()),
@@ -224,7 +232,9 @@ function LocalEditor() {
           j.project_id === projectRef.current?.id
         )
           api<Detail>(`/projects/${j.project_id}`)
-            .then((d) => setDetail(d))
+            .then((d) => {
+              if (projectRef.current?.id === d.project.id) setDetail(d);
+            })
             .catch(() => {});
         if (j.kind === "ingest") refreshLibrary();
       }
@@ -450,7 +460,7 @@ function LocalEditor() {
     if (result.status !== "complete") throw new Error(result.message);
     return result;
   }
-  async function upload(files: File[]) {
+  async function upload(files: File[], plan?: EpisodeCut[][]) {
     const ids: string[] = [];
     for (const file of files) ids.push(await ingest(file));
     let id = ids[0];
@@ -464,7 +474,7 @@ function LocalEditor() {
       id = job.id;
     }
     await refreshLibrary();
-    if (uploadRole === "facecam") {
+    if (!plan && uploadRole === "facecam") {
       attachedFace.current = id;
       change({ facecam_id: id, facecam_offset: 0 });
       setNotice("Facecam uploaded. Adjust its synchronization offset.");
@@ -474,9 +484,28 @@ function LocalEditor() {
         media_id: id,
         name,
       });
+      if (plan?.some((group) => group.length)) {
+        const { media } = await api<{ media: Media[] }>("/library");
+        let offset = 0;
+        for (const [i, key] of ids.entries()) {
+          const duration = media.find((m) => m.id === key)!.metadata!.duration;
+          for (const c of plan[i] || [])
+            p.cuts.push({
+              id: uuid(),
+              start: offset + c.start,
+              end: offset + Math.min(duration, c.end),
+              reason: "Browser episode cut",
+              confidence: 1,
+              removed: true,
+              locked: false,
+            });
+          offset += duration;
+        }
+        await api("/projects/" + p.id, p, "PUT");
+      }
       await load(p.id);
-      setWorkspace("shorts");
-      setNotice("Footage ready. Select a moment or generate a transcript.");
+      if (plan || workspace === "library") setWorkspace("episode");
+      setNotice("Footage ready to edit.");
     }
     setUploads(null);
   }
@@ -525,7 +554,8 @@ function LocalEditor() {
     (j) => j.kind === "export" && j.status === "complete",
   );
   const shortLocal = active ? localTime(spans, current) : 0,
-    previewLength = active ? lengthOf(active) : episodeDuration;
+    previewLength =
+      workspace === "shorts" && active ? lengthOf(active) : episodeDuration;
   const lost =
     active?.layout === "crop" && media?.metadata
       ? Math.max(
@@ -560,6 +590,8 @@ function LocalEditor() {
         <button
           className={`nav-item ${workspace === "episode" ? "active" : ""}`}
           onClick={() => {
+            requestedPreview.current = null;
+            setPreview(null);
             setWorkspace("episode");
             setPlaying(false);
             seek(0);
@@ -570,6 +602,8 @@ function LocalEditor() {
         <button
           className={`nav-item ${workspace === "shorts" ? "active" : ""}`}
           onClick={() => {
+            requestedPreview.current = null;
+            setPreview(null);
             setWorkspace("shorts");
             setPlaying(false);
             if (active) seek(active.start);
@@ -703,8 +737,8 @@ function LocalEditor() {
           </div>
         )}
         <LocalImport
-          onImport={(recording) =>
-            run("Importing footage", () => upload(recording))
+          onImport={(recording, plan) =>
+            run("Importing footage", () => upload(recording, plan))
           }
         />
         <input
@@ -795,7 +829,7 @@ function LocalEditor() {
                           name: m.name.replace(/\.[^.]+$/, ""),
                         });
                         await load(p.id);
-                        setWorkspace("shorts");
+                        setWorkspace("episode");
                       })
                     }
                   >

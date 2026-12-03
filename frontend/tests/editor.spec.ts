@@ -42,7 +42,7 @@ test("upload → transcript → create → frame → captions → preview → ex
   ]);
   await page.goto("/");
   await expect(
-    page.getByRole("heading", { name: "Make the moment a Short." }),
+    page.getByRole("heading", { name: "Shape your next episode." }),
   ).toBeVisible();
   await expect(page.locator(".capability-note")).toContainText("FFmpeg");
   await page.screenshot({
@@ -77,6 +77,7 @@ test("upload → transcript → create → frame → captions → preview → ex
   );
   await page.locator("input[type=file]").nth(1).setInputFiles(transcript);
   await expect(page.getByRole("status")).toContainText("transcript imported");
+  await page.getByRole("button", { name: /Create Shorts/ }).click();
   await page.getByLabel("Selection start", { exact: true }).fill("0");
   await page.getByLabel("Selection end", { exact: true }).fill("3");
   await page.getByRole("button", { name: "Create Short", exact: true }).click();
@@ -123,6 +124,7 @@ test("upload → transcript → create → frame → captions → preview → ex
   expect(downloaded.status()).toBe(200);
   expect((await downloaded.body()).length).toBeGreaterThan(10000);
   await page.reload();
+  await page.getByRole("button", { name: /Create Shorts/ }).click();
   await expect(page.getByLabel("Title", { exact: true })).not.toBeVisible();
   await page.getByRole("button", { name: "Details", exact: true }).click();
   await expect(page.getByLabel("Title", { exact: true })).toHaveValue(
