@@ -1,13 +1,21 @@
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$pidFile = Join-Path $projectRoot 'data\processes.json'
-if (-not (Test-Path -LiteralPath $pidFile)) { Write-Host 'No launcher-managed processes.'; exit 0 }
-$records = @(Get-Content -LiteralPath $pidFile -Raw | ConvertFrom-Json | Where-Object { $_.id -and $_.started })
-foreach ($record in $records) {
-    $managedProcess = Get-Process -Id $record.id -ErrorAction SilentlyContinue
-    if ($managedProcess -and $managedProcess.StartTime.ToUniversalTime().ToString('o') -eq $record.started) {
-        Stop-Process -Id $managedProcess.Id
+foreach ($service in @('backend', 'frontend')) {
+    $pidFile = Join-Path $projectRoot "data\$service.pid"
+    if (-not (Test-Path -LiteralPath $pidFile)) { continue }
+    $recordedId = [int](Get-Content -LiteralPath $pidFile -Raw).Trim()
+    $managedProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$recordedId" -ErrorAction SilentlyContinue
+    if ($managedProcess) {
+        $command = [string]$managedProcess.CommandLine
+        $sameProject = $command.IndexOf($projectRoot, [StringComparison]::OrdinalIgnoreCase) -ge 0
+        $expectedService = ($service -eq 'backend' -and $command -like '*uvicorn backend.app:app*') -or ($service -eq 'frontend' -and $command -like '*next*dev*')
+        if (-not $sameProject -or -not $expectedService) {
+            Write-Warning "Process $recordedId does not match this studio's $service. It was left running."
+            continue
+        }
+        & taskkill.exe /PID $recordedId /T /F
+        if ($LASTEXITCODE -ne 0) { throw "Could not stop $service process $recordedId" }
     }
+    Remove-Item -LiteralPath $pidFile
 }
-Remove-Item -LiteralPath $pidFile
 Write-Host 'Stopped launcher-managed studio processes.'

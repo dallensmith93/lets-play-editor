@@ -8,26 +8,21 @@ if (-not (Test-Path -LiteralPath $pythonPath)) { $pythonPath = (Get-Command pyth
 $nodePath = (Get-Command node).Source
 $nextPath = Join-Path $projectRoot 'frontend\node_modules\next\dist\bin\next'
 if (-not (Test-Path -LiteralPath $nextPath)) { throw 'Install the frontend first: cd frontend; npm ci' }
-$records = @()
 try {
     $health = Invoke-RestMethod 'http://127.0.0.1:8000/api/health' -TimeoutSec 2
     if ($health.status -eq 'ok') { Write-Host 'Backend is already running on port 8000.' }
 } catch {
-    $backendProcess = Start-Process -FilePath $pythonPath -ArgumentList '-m uvicorn backend.app:app --host 127.0.0.1 --port 8000' -WorkingDirectory $projectRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $dataPath 'backend.log') -RedirectStandardError (Join-Path $dataPath 'backend-error.log')
-    $records += @{ id = $backendProcess.Id; started = $backendProcess.StartTime.ToUniversalTime().ToString('o') }
+    $backendArguments = '-m uvicorn backend.app:app --app-dir "' + $projectRoot + '" --host 127.0.0.1 --port 8000'
+    $backendProcess = Start-Process -FilePath $pythonPath -ArgumentList $backendArguments -WorkingDirectory $projectRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $dataPath 'backend.log') -RedirectStandardError (Join-Path $dataPath 'backend-error.log')
+    $backendProcess.Id | Set-Content -LiteralPath (Join-Path $dataPath 'backend.pid')
 }
 try {
     $null = Invoke-WebRequest 'http://127.0.0.1:3000' -UseBasicParsing -TimeoutSec 2
     Write-Host 'Frontend is already running on port 3000.'
 } catch {
     $frontendProcess = Start-Process -FilePath $nodePath -ArgumentList @(('"' + $nextPath + '"'), 'dev', '--hostname', '127.0.0.1') -WorkingDirectory (Join-Path $projectRoot 'frontend') -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $dataPath 'frontend.log') -RedirectStandardError (Join-Path $dataPath 'frontend-error.log')
-    $records += @{ id = $frontendProcess.Id; started = $frontendProcess.StartTime.ToUniversalTime().ToString('o') }
+    $frontendProcess.Id | Set-Content -LiteralPath (Join-Path $dataPath 'frontend.pid')
 }
-$pidFile = Join-Path $dataPath 'processes.json'
-if (Test-Path -LiteralPath $pidFile) {
-    $records += @(Get-Content -LiteralPath $pidFile -Raw | ConvertFrom-Json | Where-Object { $_.id -and $_.started })
-}
-ConvertTo-Json -InputObject @($records) | Set-Content -LiteralPath $pidFile
 $ready = $false
 for ($attempt = 0; $attempt -lt 30; $attempt++) {
     try {

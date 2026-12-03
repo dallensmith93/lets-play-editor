@@ -37,7 +37,7 @@ def transcribe(media, job_id, audio_track=0):
         raise RuntimeError('Local transcription is unavailable. Install faster-whisper or import a timestamped transcript JSON. No speech has been invented.')
     if audio_track >= len(media['metadata']['audio_tracks']):
         raise ValueError('The selected audio track is unavailable')
-    wav = store.ROOT / 'cache' / (key + '.wav')
+    wav = store.ROOT / 'cache' / (key + '-' + store.uid() + '.wav')
     run_ffmpeg(['-i',store.ROOT/'media'/media['file'],'-map',f'0:a:{audio_track}','-vn','-ar','16000','-ac','1',wav],
                job_id, media['metadata']['duration'], 0, .1)
     from faster_whisper import WhisperModel
@@ -182,7 +182,7 @@ Choose standalone funny mistakes/reactions, unexpected gameplay, close calls, im
 Include sufficient setup and a complete reaction at the end. Hooks must be truthful and editable. Avoid spoilers or fabricated claims.'''
     else:
         instructions += '''Return {"cuts":[{"start":number,"end":number,"reason":string,"confidence":number}]}.
-Propose only removals with clear evidence: redundant attempts/travel, routine menus, loading/breaks. Keep the first meaningful attempt, entertaining failures and resolution.
+Propose only removals with clear evidence: redundant attempts/travel, routine menus, loading/breaks. Keep the first meaningful attempt, entertaining failures and resolution. Align removal boundaries outside transcript segments; never bisect an utterance.
 Honor preservation settings. Uncertain cuts need low confidence. Target duration is a preference, never a mandate.'''
     results = []
     # Analyze bounded windows with shared evidence cache; source timestamps never reset.
@@ -227,6 +227,10 @@ Honor preservation settings. Uncertain cuts need low confidence. Target duration
                     if not item.intervals:
                         continue
                 item.captions = short_captions(transcript['segments'],item.start,item.end)
+            else:
+                if any(segment['start']+.04 < boundary < segment['end']-.04
+                       for segment in transcript['segments'] for boundary in (item.start,item.end)):
+                    raise ValueError('AI cut boundary would split a transcript utterance. Revise the proposal before applying it.')
             results.append(item)
     if kind=='episode':
         validate_intervals(results,duration)

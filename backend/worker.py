@@ -22,8 +22,11 @@ def process(job):
     duration = media['metadata']['duration']
     if kind == 'proxy':
         path = store.ROOT/'media'/f'{media["id"]}-proxy.mp4'
+        temporary = store.ROOT/'cache'/f'{id}-{store.uid()}-proxy.mp4'
         run_ffmpeg(['-i',store.ROOT/'media'/media['file'],'-map','0:v:0','-map','0:a:0?',
-                    '-vf','scale=960:-2','-c:v','libx264','-preset','veryfast','-crf','28','-c:a','aac','-movflags','+faststart',path], id,duration)
+                    '-vf','scale=960:-2','-c:v','libx264','-preset','veryfast','-crf','28','-c:a','aac','-movflags','+faststart',temporary], id,duration)
+        check_cancel(id)
+        temporary.replace(path)
         media['proxy'] = path.name
         store.put('media',media)
         return {'media_id':media['id']}
@@ -39,7 +42,10 @@ def process(job):
     if kind in ('preview','export'):
         short = Short.model_validate(payload['short']) if payload.get('short') else None
         intervals = short_intervals(short,duration) if short else kept_intervals(project.cuts,duration)
-        directory = store.ROOT/'exports'/id
+        # Each attempt is isolated, including after an abrupt parent-process crash.
+        # A surviving old FFmpeg child can only write its abandoned attempt folder.
+        published = store.ROOT/'exports'/id
+        directory = published/store.uid()
         output = directory/('preview.mp4' if kind=='preview' else 'video.mp4')
         metadata = render(media,intervals,output,id,short,kind=='preview')
         files = [output.name]
@@ -58,6 +64,9 @@ def process(job):
                                                           'source_intervals':[i.model_dump() for i in intervals]},indent=2),encoding='utf-8')
         (directory/'metadata.json').write_text(json.dumps(notes,indent=2),encoding='utf-8')
         files += ['edit-plan.json','metadata.json']
+        check_cancel(id)
+        for filename in files:
+            (directory/filename).replace(published/filename)
         check_cancel(id)
         if kind=='export':
             with store.db() as con:

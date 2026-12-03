@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from backend.app import app
 from backend import store
 from backend.media import executable, probe, mapped_captions
-from backend.models import Cut, Interval, Segment, Short, kept_intervals, timeline_slice, validate_intervals
+from backend.models import Cut, Interval, Segment, Short, Project, kept_intervals, timeline_slice, validate_intervals
 
 
 def wait(client,job):
@@ -275,3 +275,23 @@ def test_long_captions_are_grouped_without_changing_word_times():
     assert [len(c.words) for c in captions]==[6,6,2]
     assert captions[1].words[0].start==words[6]['start']
     assert [w.text for c in captions for w in c.words]==[w['text'] for w in words]
+
+
+def test_ai_never_bisects_speech_or_pads_into_next_utterance(monkeypatch):
+    from backend import analysis
+    monkeypatch.setenv('AI_MODEL','simulated-contract-test')
+    monkeypatch.setenv('AI_API_KEY','test-not-a-real-key')
+    monkeypatch.setenv('AI_SEND_FRAMES','false')
+    monkeypatch.setattr(analysis,'check_cancel',lambda id:None)
+    monkeypatch.setattr(analysis,'analyze_audio',lambda media,id:{'silence':[]})
+    monkeypatch.setattr(analysis,'get_transcript',lambda *args:{'segments':[
+        {'start':0,'end':2,'text':'A complete reaction.','words':[]},
+        {'start':2.5,'end':4.5,'text':'The next thought.','words':[]}]})
+    monkeypatch.setattr(analysis,'provider',lambda prompt,content:{'cuts':[{'start':.5,'end':1.5,'reason':'Invalid mid-speech cut','confidence':.8}]})
+    project=Project(id='contract',media_id='source',name='Speech boundary contract')
+    media={'id':'source','metadata':{'duration':5}}
+    with pytest.raises(ValueError,match='split a transcript utterance'):
+        analysis.suggest(project,media,'no-job','episode',{})
+    monkeypatch.setattr(analysis,'provider',lambda prompt,content:{'shorts':[{'start':0,'end':2.1,'title':'The full reaction','confidence':.8}]})
+    result=analysis.suggest(project,media,'no-job','shorts',{})
+    assert result[0]['end']==pytest.approx(2.46)
